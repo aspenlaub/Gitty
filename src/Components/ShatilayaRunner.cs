@@ -9,7 +9,7 @@ using Aspenlaub.Net.GitHub.CSharp.Skladasu.Interfaces;
 
 namespace Aspenlaub.Net.GitHub.CSharp.Gitty.Components;
 
-public class ShatilayaRunner(IFolderResolver folderResolver, IProcessRunner processRunner) : IShatilayaRunner {
+public class ShatilayaRunner(IFolderResolver folderResolver, IModernProcessRunner processRunner) : IShatilayaRunner {
     private const string _dotNetExecutableFileName = "dotnet";
 
     public async Task RunShatilayaAsync(IFolder repositoryFolder, string target, IErrorsAndInfos errorsAndInfos, CancellationToken cancellationToken) {
