@@ -21,17 +21,24 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
             simpleLogger.LogInformationWithCallStack($"Running {executableFileName} with arguments {arguments} in {workingFolder.FullName}", methodNamesFromStack);
             using (Process process = CreateProcess(executableFileName, arguments, workingFolder)) {
                 try {
-                    var outputWaitHandle = new AutoResetEvent(false);
-                    var errorWaitHandle = new AutoResetEvent(false);
-                    process.OutputDataReceived += (_, e) => { OnDataReceived(e, outputWaitHandle, errorsAndInfos.Infos, LogLevel.Information); };
-                    process.ErrorDataReceived += (_, e) => { OnDataReceived(e, errorWaitHandle, errorsAndInfos.Errors, LogLevel.Error); };
-                    process.Exited += (_, _) => { simpleLogger.LogInformationWithCallStack("Process exited", methodNamesFromStack); };
+                    var outputTcs = new TaskCompletionSource();
+                    var errorTcs = new TaskCompletionSource();
+
+                    process.OutputDataReceived += (_, e) => OnDataReceived(e, outputTcs, errorsAndInfos.Infos, LogLevel.Information);
+                    process.ErrorDataReceived += (_, e) => OnDataReceived(e, errorTcs, errorsAndInfos.Errors, LogLevel.Error);
+
+                    process.EnableRaisingEvents = true;
+                    process.Exited += (_, _) => simpleLogger.LogInformationWithCallStack("Process exited", methodNamesFromStack);
+
                     process.Start();
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
-                    await process.WaitForExitAsync(cancellationToken);
-                    outputWaitHandle.WaitOne();
-                    errorWaitHandle.WaitOne();
+
+                    await Task.WhenAll(
+                        process.WaitForExitAsync(cancellationToken),
+                        outputTcs.Task.WaitAsync(cancellationToken),
+                        errorTcs.Task.WaitAsync(cancellationToken)
+                    );
                 } catch (Exception e) {
                     errorsAndInfos.Errors.Add($"Process failed: {e.Message}");
                     return;
@@ -42,9 +49,9 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
         }
     }
 
-    private void OnDataReceived(DataReceivedEventArgs e, EventWaitHandle waitHandle, ICollection<string> messages, LogLevel logLevel) {
+    private void OnDataReceived(DataReceivedEventArgs e, TaskCompletionSource completionSource, ICollection<string> messages, LogLevel logLevel) {
         if (e.Data == null) {
-            waitHandle.Set();
+            completionSource.TrySetResult();
             return;
         }
 
