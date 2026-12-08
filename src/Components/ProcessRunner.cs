@@ -21,8 +21,8 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
             simpleLogger.LogInformationWithCallStack($"Running {executableFileName} with arguments {arguments} in {workingFolder.FullName}", methodNamesFromStack);
             using (Process process = CreateProcess(executableFileName, arguments, workingFolder)) {
                 try {
-                    var outputTcs = new TaskCompletionSource();
-                    var errorTcs = new TaskCompletionSource();
+                    var outputTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var errorTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
                     process.OutputDataReceived += (_, e) => OnDataReceived(e, outputTcs, errorsAndInfos.Infos, LogLevel.Information);
                     process.ErrorDataReceived += (_, e) => OnDataReceived(e, errorTcs, errorsAndInfos.Errors, LogLevel.Error);
@@ -34,12 +34,19 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
 
-                    await Task.WhenAll(
-                        process.WaitForExitAsync(cancellationToken),
-                        outputTcs.Task.WaitAsync(cancellationToken),
-                        errorTcs.Task.WaitAsync(cancellationToken)
-                    );
-                } catch (Exception e) {
+                    await process.WaitForExitAsync(cancellationToken);
+
+                    using var streamDrainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    streamDrainCts.CancelAfter(TimeSpan.FromSeconds(3));
+
+                    try {
+                        await Task.WhenAll(
+                            outputTcs.Task.WaitAsync(cancellationToken),
+                            errorTcs.Task.WaitAsync(cancellationToken)
+                        );
+                    } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+                    }
+            } catch (Exception e) {
                     errorsAndInfos.Errors.Add($"Process failed: {e.Message}");
                     return;
                 }
@@ -78,7 +85,7 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
     }
 
     private static Process CreateProcess(string executableFileName, string arguments, IFolder workingFolder) {
-        return new() {
+        var process = new Process {
             StartInfo = {
                 WindowStyle = ProcessWindowStyle.Hidden,
                 CreateNoWindow = true,
@@ -90,5 +97,10 @@ public class ProcessRunner(ISimpleLogger simpleLogger, IMethodNamesFromStackFram
                 RedirectStandardError = true
             }
         };
+
+        process.StartInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        process.StartInfo.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
+
+        return process;
     }
 }
